@@ -25,6 +25,9 @@ const ALLOWED_ORIGINS = new Set([
 const MAX_BYTES = 3 * 1024 * 1024;   // ~90 s of 16 kHz mono 16-bit audio: far longer than one spoken turn
 const MIN_BYTES = 1500;              // under ~45 ms of audio: nothing to transcribe
 const LANGS = new Set(["es", "en"]);
+// A word whose log-probability is below this (default -1.0, i.e. the recognizer gave it under ~37%) is reported to the portal as
+// "uncertain", so the tutor asks instead of marking the student wrong. Optional secret STT_UNSURE_LOGPROB to tune it without a redeploy.
+const UNSURE_LOGPROB = Number(Deno.env.get("STT_UNSURE_LOGPROB") ?? "-1") || -1;
 
 function corsHeaders(req: Request) {
   const origin = req.headers.get("Origin") || "";
@@ -114,7 +117,16 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: res.status === 401 || res.status === 403 ? "stt_permission" : "stt_unavailable", status: res.status }, 502);
     }
     const data = await res.json();
-    return json(req, { text: typeof data?.text === "string" ? data.text.trim() : "", language: data?.language_code || null });
+    const uncertain: string[] = [];
+    if (Array.isArray(data?.words)) {
+      for (const w of data.words) {
+        if (!w || w.type !== "word" || typeof w.text !== "string" || typeof w.logprob !== "number") continue;
+        const t = w.text.replace(/[^\p{L}\p{N}'’-]/gu, "");
+        if (t && w.logprob < UNSURE_LOGPROB && !uncertain.includes(t)) uncertain.push(t);
+        if (uncertain.length >= 8) break;
+      }
+    }
+    return json(req, { text: typeof data?.text === "string" ? data.text.trim() : "", language: data?.language_code || null, uncertain });
   } catch (err) {
     console.error("ai-transcribe function error:", err);
     return json(req, { error: "stt_unavailable" }, 502);

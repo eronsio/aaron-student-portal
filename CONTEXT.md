@@ -121,6 +121,10 @@ A student-facing web portal at **aaron-learning.com**, hosted on **Cloudflare Pa
     16 kHz mono WAV and POSTed to the **`ai-transcribe`** Edge Function (ElevenLabs Scribe, secret `ELEVENLABS_API_KEY` which needs **Speech to Text access**; optional
     `ELEVENLABS_STT_MODEL`, default `scribe_v2`; 30/min + 800/day per student). Works in Firefox and on iPhone (no SpeechRecognition needed) and never has to
     re-open the mic between turns (the old browser recognizer failed with "no microphone found" after the first reply).
+    **Unsure words (2026-12-02):** the function also returns `uncertain` (words whose Scribe `logprob` < `STT_UNSURE_LOGPROB`, default -1). The client appends
+    `[Reconocimiento de voz dudoso en: «…»]` to that turn in the model's history only (never shown/saved in the chat), stores `uncertain` on the practice transcript
+    turn, and `PRACTICE_VOICE_RULE` tells the tutor not to correct those words (ask instead) and to word verb-ending corrections without accusing, because Scribe
+    (forced `language_code=es`) tends to turn a beginner's preterite/English words into present-tense or other Spanish words (Amanda, "vimos"→"vemos", "hummus"→"humos").
   * **browser** (fallback): the browser's `SpeechRecognition`. Used when `ai-transcribe` fails (503 not set up / 502 no permission / network): `convoFallbackToBrowser()`
     switches over for 30 min (`sttServerUntil`). It rebuilds the sentence from all results each time (no doubled text), shows it in the panel, waits ≥0.7 s between
     recognizers and retries `audio-capture` up to 3 times before giving up.

@@ -982,7 +982,7 @@ const PRACTICE_ACTIVITIES_RULE = `ACTIVIDADES (el estudiante puede cambiar de ac
 // Added when the student's latest message came from the microphone (hands-free conversation mode).
 // Hidden mark that lets the app count a clean use of a focus area (mastery + daily mission). The app removes it before anything is shown or spoken.
 const PRACTICE_HITS_RULE = `MARCA DE ACIERTO (invisible para el estudiante; la app la quita antes de mostrar tu mensaje): si en el ÚLTIMO mensaje del estudiante usó CORRECTAMENTE la estructura de algún punto del plan (los que llevan "clave:") y ese mensaje NO tiene ningún error, termina tu respuesta con {{ok:clave}} (varias claves separadas por comas). Solo si lo usó de verdad en una frase suya, no si repite tu frase ni copia un ejemplo. Nunca la pongas si corriges algo en ese mensaje, ni en mensajes de ayuda o de cambio de actividad. Nunca la menciones ni la expliques; los elogios van en el texto normal, no dentro de ella.`;
-const PRACTICE_VOICE_RULE = `16. El último mensaje del estudiante viene del reconocimiento de voz, no está escrito: puede faltar puntuación, tildes y mayúsculas, y alguna palabra puede estar mal reconocida. NUNCA corrijas puntuación, tildes ni ortografía en un mensaje de voz; corrige solo errores claros de gramática o vocabulario. Si una palabra no tiene sentido y suena parecida a otra, pregunta "¿Quisiste decir…?" en vez de corregir. NUNCA sustituyas una palabra o un número del estudiante por otro distinto que elijas tú (si dice "seize", no lo cambies por "cuatro"): si no estás SEGURO de lo que quiso decir o de que es un error real, no corrijas y pídele que lo repita. Esto es una conversación hablada: responde con 1 o 2 frases cortas y termina con una pregunta.`;
+const PRACTICE_VOICE_RULE = `16. El último mensaje del estudiante viene del reconocimiento de voz, no está escrito: puede faltar puntuación, tildes y mayúsculas, y alguna palabra puede estar mal reconocida. NUNCA corrijas puntuación, tildes ni ortografía en un mensaje de voz; corrige solo errores claros de gramática o vocabulario. Si una palabra no tiene sentido y suena parecida a otra, pregunta "¿Quisiste decir…?" en vez de corregir. NUNCA sustituyas una palabra o un número del estudiante por otro distinto que elijas tú (si dice "seize", no lo cambies por "cuatro"): si no estás SEGURO de lo que quiso decir o de que es un error real, no corrijas y pídele que lo repita. Los reconocedores de voz suelen cambiar justo lo que un principiante está aprendiendo: ponen el presente en lugar del pasado («vemos» por «vimos», «trabaja» por «trabajé», «me quedo» por «me quedé»), el género y las terminaciones, y convierten las palabras en inglés o con acento extranjero en otra palabra española («humos» por «hummus»). Por eso, cuando el posible error sea solo una terminación verbal o una palabra suelta, NO digas «dijiste mal X» como si fuera seguro: da la forma correcta sin acusar («para ayer: vimos…») o pregunta «¿Dijiste vimos o vemos?». Si el mensaje termina con «[Reconocimiento de voz dudoso en: …]», el sistema no estaba seguro de esas palabras: NO las corrijas nunca, confirma con el estudiante qué dijo, y no menciones esa nota. Esto es una conversación hablada: responde con 1 o 2 frases cortas y termina con una pregunta.`;
 
 const PRACTICE_REPORT_SCHEMA = `{
   "summary": "2-3 sentences for the teacher: what the student practised and how it went",
@@ -1007,7 +1007,7 @@ function practiceTranscriptForPrompt(turns, maxChars) {
             rendered.push(`STUDENT (tapped a help button — not a graded attempt; note which topic they needed help with): ${practiceClip(t.content, 200)}`);
         } else if (t.role === 'user') {
             studentNo++;
-            rendered.push(`[${studentNo}] STUDENT${t.voice ? ' (spoken, via speech-to-text)' : ' (typed)'}: ${practiceClip(t.content, 500)}`);
+            rendered.push(`[${studentNo}] STUDENT${t.voice ? ' (spoken, via speech-to-text)' : ' (typed)'}: ${practiceClip(t.content, 500)}${t.voice && Array.isArray(t.uncertain) && t.uncertain.length ? ` (the transcriber was unsure of: ${t.uncertain.join(', ')} — do NOT count these as student errors)` : ''}`);
         } else {
             rendered.push(`AI: ${practiceClip(t.content, 400)}${Array.isArray(t.hits) && t.hits.length ? ` (tutor marked the student's previous message as a correct use of: ${t.hits.join(', ')})` : ''}`);
         }
@@ -1343,7 +1343,7 @@ function practiceRecordTurn(role, content, meta) {
     const turn = { role, content, ts: new Date().toISOString() };
     if (role === 'user') {
         if (meta && meta.help) turn.help = true;
-        else if (practiceVoiceFlag) turn.voice = true;
+        else if (practiceVoiceFlag) { turn.voice = true; if (meta && Array.isArray(meta.uncertain) && meta.uncertain.length) turn.uncertain = meta.uncertain; }
         practiceVoiceFlag = false;
     } else if (meta && meta.hits && meta.hits.length) {
         turn.hits = meta.hits;

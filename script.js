@@ -4315,9 +4315,11 @@ async function submitAiMessage(message, opts) {
         // Typing indicator
         const typing = appendAiMessage('bot', '<span class="typing-indicator"><span></span><span></span><span></span></span>');
 
-        aiConversationHistory.push({ role: 'user', content: message });
+        // Words the transcriber was unsure of go to the tutor (never to the screen or the saved chat) so it asks instead of marking them wrong.
+        const unsure = opts.voice && Array.isArray(opts.uncertain) ? opts.uncertain : [];
+        aiConversationHistory.push({ role: 'user', content: unsure.length ? `${message}\n[Reconocimiento de voz dudoso en: ${unsure.map(w => '«' + w + '»').join(', ')}]` : message });
         saveConversationTurn('user', message);
-        practiceRecordTurn('user', message, opts.help ? { help: true } : undefined);
+        practiceRecordTurn('user', message, opts.help ? { help: true } : (unsure.length ? { uncertain: unsure } : undefined));
 
         const systemPrompt = buildAISystemPrompt(currentAiMode, currentAiContext, studentInsightCache, { voice: !!opts.voice });
         const response = await callAnthropicAPI(aiConversationHistory, systemPrompt);
@@ -5086,7 +5088,11 @@ async function transcribeWav(wav) {
             body: wav,
             signal: controller.signal
         });
-        if (r.ok) return { text: String((await r.json()).text || '').trim() };
+        if (r.ok) {
+            const d = await r.json();
+            // `uncertain`: words the transcriber was unsure of (absent on an older function version).
+            return { text: String(d.text || '').trim(), uncertain: Array.isArray(d.uncertain) ? d.uncertain.filter(w => typeof w === 'string').slice(0, 8) : [] };
+        }
         return { failure: r.status === 429 ? 'slow' : 'down' };   // 503 not set up, 502 no permission/upstream error, 401, 413...
     } catch (e) {
         return { failure: 'down' };
@@ -5096,7 +5102,7 @@ async function transcribeWav(wav) {
 }
 
 async function convoTranscribe(wav) {
-    const { text = '', failure = '' } = await transcribeWav(wav);
+    const { text = '', failure = '', uncertain = [] } = await transcribeWav(wav);
     if (!convo.on) return;
     convoLog(`transcribe: ${failure || 'ok'} → "${text.slice(0, 60)}"`);
     if (failure === 'slow') { convoPause('Vas muy rápido — wait a moment, then tap the mic'); return; }
@@ -5105,7 +5111,7 @@ async function convoTranscribe(wav) {
     convo.empties = 0;
     practiceMarkVoice();
     setConvoState('thinking');
-    submitAiMessage(text, { voice: true });
+    submitAiMessage(text, { voice: true, uncertain });
 }
 
 // The server transcriber failed (not set up, no permission, down): use the browser's own recognizer instead.
@@ -5447,11 +5453,11 @@ async function noteSend() {
     const ms = Date.now() - note.startedAt;
     if (ms < NOTE_MIN_MS) { noteAbort(); noteToast('That was very short. Hold on a little longer, then send.'); return; }
     noteSetState('transcribing');
-    let text = '', failure = '';
+    let text = '', failure = '', uncertain = [];
     if (note.engine === 'server') {
         const wav = convoEncodeWav(note.chunks, note.rate, 16000);
         note.chunks = [];
-        ({ text = '', failure = '' } = await transcribeWav(wav));
+        ({ text = '', failure = '', uncertain = [] } = await transcribeWav(wav));
     } else {
         const rec = note.rec; note.rec = null;
         try { rec.stop(); } catch (e) {}
@@ -5465,7 +5471,7 @@ async function noteSend() {
     if (failure === 'down') { sttServerUntil = Date.now() + 30 * 60000; noteToast("Couldn't transcribe that. Try once more, or type instead."); return; }
     if (!text) { noteToast("I didn't catch that. Try again a little louder."); return; }
     practiceMarkVoice();
-    submitAiMessage(text, { voice: true });
+    submitAiMessage(text, { voice: true, uncertain });
 }
 
 // Throw the recording away (✕, leaving the chat, the app going to the background…).
