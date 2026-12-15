@@ -195,13 +195,38 @@ function practiceFactsRemove(list, text, nowMs) {
     return practiceFactsNormalize(practiceFactsNormalize(list).concat([{ t: text, at: nowMs || Date.now(), x: true }]));
 }
 function practiceMergeFacts(a, b) { return practiceFactsNormalize([].concat(a || [], b || [])); }
-// The prompt block: newest facts first until the budget is used, shown oldest to newest.
-function practiceFactsBlock(list, name) {
-    const live = practiceFactsLive(list).reverse();
+// Facts about a TEMPORARY situation (a visit, a trip, a plan, "until Sunday", "tomorrow") stop being true: after a week they are no longer given to the
+// tutor at all (they stay in the list so the student can still see/remove them). Rules the student set ("never ask about X") never expire.
+const PRACTICE_FACT_TEMP_RE = /\b(until|till|tomorrow|tonight|today|this (?:week|weekend|month|evening|morning)|next (?:week|weekend|month)|currently|right now|at the moment|stay(?:s|ing)?|visiting|visit(?:s|ors?)?|guests?|on holiday|on vacation|trip|travel(?:l)?ing|moving|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/i;
+const PRACTICE_FACT_RULE_RE = /\b(never|does not want|doesn't want|do not|don't|stop)\b/i;
+const PRACTICE_FACT_TEMP_DAYS = 7;
+function practiceFactIsStale(f, nowMs) {
+    if (!f || PRACTICE_FACT_RULE_RE.test(f.t) || !PRACTICE_FACT_TEMP_RE.test(f.t)) return false;
+    return (nowMs || Date.now()) - f.at > PRACTICE_FACT_TEMP_DAYS * 86400000;
+}
+function practiceFactDay(ms) { const d = new Date(ms); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+// The tutor says a fact is wrong or out of date: {{forget: words}} removes the live facts that share those words (never the student's own "do not ask" rules).
+function practiceFactsForget(list, words, nowMs) {
+    const stop = new Set(['her', 'his', 'their', 'she', 'he', 'they', 'the', 'and', 'are', 'was', 'were', 'has', 'have', 'for', 'with', 'that', 'this', 'from', 'until', 'staying', 'visiting']);
+    const toks = t => String(t || '').toLowerCase().replace(/[^a-z0-9\u00e0-\u00ff ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !stop.has(w));
+    const want = toks(words);
+    if (!want.length) return { list: practiceFactsNormalize(list), removed: [] };
+    let cur = practiceFactsNormalize(list); const removed = [];
+    practiceFactsLive(cur).forEach(f => {
+        if (PRACTICE_FACT_RULE_RE.test(f.t)) return;
+        const have = toks(f.t), hit = want.filter(w => have.includes(w)).length;
+        if (hit >= Math.min(2, want.length)) { cur = practiceFactsRemove(cur, f.t, (nowMs || Date.now()) + removed.length); removed.push(f.t); }
+    });
+    return { list: cur, removed };
+}
+// The prompt block: newest facts first until the budget is used, shown oldest to newest. Every fact carries the day it was saved.
+function practiceFactsBlock(list, name, nowMs) {
+    const now = nowMs || Date.now();
+    const live = practiceFactsLive(list).filter(f => !practiceFactIsStale(f, now)).reverse();
     const out = []; let used = 0;
-    for (const f of live) { if (used + f.t.length + 3 > PRACTICE_FACTS_BUDGET) break; out.push(f.t); used += f.t.length + 3; }
+    for (const f of live) { const line = `[${practiceFactDay(f.at)}] ${f.t}`; if (used + line.length + 3 > PRACTICE_FACTS_BUDGET) break; out.push(line); used += line.length + 3; }
     if (!out.length) return '';
-    return `\n\nLO QUE YA SABES DE ${String(name || 'el estudiante').toUpperCase()} (úsalo con naturalidad; NO se lo vuelvas a preguntar):\n- ${out.reverse().join('\n- ')}`;
+    return `\n\nLO QUE YA SABES DE ${String(name || 'el estudiante').toUpperCase()} (úsalo con naturalidad; NO se lo vuelvas a preguntar). HOY ES ${practiceFactDay(now)}; entre corchetes, el día en que te lo contó; lo temporal puede haber dejado de ser verdad:\n- ${out.reverse().join('\n- ')}`;
 }
 // Questions the tutor asked: from this session's whole history and from recent sessions' transcripts (arrays of {role, content}).
 function practiceQuestionsFrom(turns) {
@@ -226,7 +251,7 @@ function practiceAskedBlock(history, pastTranscripts) {
     const list = practiceAskedList(history, pastTranscripts);
     return list.length ? `\n\nPREGUNTAS QUE YA HICISTE (en esta sesión y en las últimas; NO las repitas ni las reformules; pasa a un tema nuevo o profundiza en lo que cuenta):\n- ${list.join('\n- ')}` : '';
 }
-const PRACTICE_FACTS_RULE = `MEMORIA: (1) Si en su último mensaje el estudiante cuenta un dato personal estable que NO está en «LO QUE YA SABES» (familia, dónde viven sus padres, trabajo, estudios, aficiones, mascotas, planes, país de origen, idiomas), añade AL FINAL de tu respuesta la marca oculta {{fact: dato corto en inglés, en tercera persona, máx. 90 caracteres}}, por ejemplo {{fact: Her parents live in another country}}. Máximo 2 marcas por mensaje; nunca la menciones ni la expliques. (2) Usa con naturalidad lo que ya sabes y NO lo vuelvas a preguntar. (3) Nunca repitas ni reformules una pregunta que ya hiciste: avanza a un tema nuevo. (4) Si dice algo pasajero de este momento (que no tiene sed, que ya comió, que está cansado/a), añade además la marca oculta {{note: dato corto en inglés}} (solo vale para esta conversación). (4b) Si dice que NO quiere hablar de un tema o que dejes de preguntarle por algo (su familia, sus padres, el trabajo…), añade la marca {{fact: Does not want to be asked about X; never bring it up}}: eso vale para SIEMPRE, no solo hoy. Discúlpate en una frase corta y cambia de tema de verdad; nunca vuelvas a preguntar por ese tema, ni con otras palabras ni por una persona relacionada (padres, madre, hermanos…). Igual si te pide que no la llames de cierta forma (un apodo, una palabrota) o que no le hables en cierto tono: marca {{fact: Does not want to be called X / spoken to in that tone; never do it again}}, una disculpa corta y no lo repitas jamás. (4c) No te quedes en el mismo tema: tras 2-3 preguntas sobre lo mismo (dónde está alguien, la familia, la casa…) pasa a otro tema distinto, y no hagas dos preguntas seguidas del mismo tipo. Antes de cada pregunta comprueba que no repite ni contradice «LO QUE DIJO EN ESTA CONVERSACIÓN»: si dijo que no tiene sed, no le preguntes después qué agua o bebida prefiere.`;
+const PRACTICE_FACTS_RULE = `MEMORIA: (1) Si en su último mensaje el estudiante cuenta un dato personal estable que NO está en «LO QUE YA SABES» (familia, dónde viven sus padres, trabajo, estudios, aficiones, mascotas, planes, país de origen, idiomas), añade AL FINAL de tu respuesta la marca oculta {{fact: dato corto en inglés, en tercera persona, máx. 90 caracteres}}, por ejemplo {{fact: Her parents live in another country}}. Máximo 2 marcas por mensaje; nunca la menciones ni la expliques. (2) Usa con naturalidad lo que ya sabes y NO lo vuelvas a preguntar. (3) Nunca repitas ni reformules una pregunta que ya hiciste: avanza a un tema nuevo. (4) Si dice algo pasajero de este momento (que no tiene sed, que ya comió, que está cansado/a), añade además la marca oculta {{note: dato corto en inglés}} (solo vale para esta conversación). (4b) Si dice que NO quiere hablar de un tema o que dejes de preguntarle por algo (su familia, sus padres, el trabajo…), añade la marca {{fact: Does not want to be asked about X; never bring it up}}: eso vale para SIEMPRE, no solo hoy. Discúlpate en una frase corta y cambia de tema de verdad; nunca vuelvas a preguntar por ese tema, ni con otras palabras ni por una persona relacionada (padres, madre, hermanos…). Igual si te pide que no la llames de cierta forma (un apodo, una palabrota) o que no le hables en cierto tono: marca {{fact: Does not want to be called X / spoken to in that tone; never do it again}}, una disculpa corta y no lo repitas jamás. (4c) No te quedes en el mismo tema: tras 2-3 preguntas sobre lo mismo (dónde está alguien, la familia, la casa…) pasa a otro tema distinto, y no hagas dos preguntas seguidas del mismo tipo. Antes de cada pregunta comprueba que no repite ni contradice «LO QUE DIJO EN ESTA CONVERSACIÓN»: si dijo que no tiene sed, no le preguntes después qué agua o bebida prefiere. (5) Los datos de «LO QUE YA SABES» llevan entre corchetes el día en que se guardaron: una visita, un viaje, un plan o algo con «hasta el domingo», «mañana», «esta semana» solo era verdad ese día. NUNCA lo presentes como algo actual (no digas «todavía están en tu casa», «hasta mañana»…) ni lo uses para abrir la conversación; si de verdad quieres retomarlo, pregunta UNA sola vez y en pasado o en abierto («¿cómo fue la visita de…?»). Nunca abras dos conversaciones seguidas con el mismo tema o la misma persona. (6) Si el estudiante corrige un dato tuyo o dice que ya no es verdad ("ya no están aquí", "eso no es así", "hace semanas que se fueron"), añade la marca oculta {{forget: palabras clave del dato, p. ej. nombres}} (y, si hay un dato nuevo y estable, además {{fact: …}}), discúlpate en una frase y NO vuelvas a mencionar ese dato. Si dice «no me preguntes por X», es la regla (4b).`;
 const PRACTICE_NOTES_MAX = 20, PRACTICE_NOTES_BUDGET = 600;
 function practiceNotesAdd(list, texts) {
     const cur = (list || []).slice();
@@ -504,7 +529,7 @@ function practiceSessionPlan(focus, sessions, prog, dayKey, now) {
 // The tutor ends a reply with {{ok:key}} (or {{ok:key1,key2}}) when the student's message used a focus area correctly.
 // Returns the reply without the marks and the keys they named. A mark cut off by the length limit is dropped too.
 function practiceStripHits(text) {
-    const keys = [], facts = [], notes = [];
+    const keys = [], facts = [], notes = [], forgets = [];
     const clean = String(text == null ? '' : text)
         .replace(/\{\{\s*ok\s*:\s*([^}]{0,200})\}\}/gi, (m, inner) => {
             inner.split(/[,;]/).map(k => k.trim()).filter(Boolean).forEach(k => { if (!keys.includes(k)) keys.push(k); });
@@ -512,9 +537,10 @@ function practiceStripHits(text) {
         })
         .replace(/\{\{\s*note\s*:\s*([^}]{0,200})\}\}/gi, (m, inner) => { const f = practiceFactClean(inner); if (f && !notes.includes(f) && notes.length < 3) notes.push(f); return ' '; })
         .replace(/\{\{\s*fact\s*:\s*([^}]{0,200})\}\}/gi, (m, inner) => { const f = practiceFactClean(inner); if (f && !facts.includes(f) && facts.length < 3) facts.push(f); return ' '; })
+        .replace(/\{\{\s*forget\s*:\s*([^}]{0,200})\}\}/gi, (m, inner) => { const f = practiceFactClean(inner); if (f && !forgets.includes(f) && forgets.length < 3) forgets.push(f); return ' '; })
         .replace(/\{\{[^}]*$/, '')
         .replace(/[ \t]{2,}/g, ' ').replace(/ *\n */g, '\n').trim();
-    return { text: clean, keys, facts, notes };
+    return { text: clean, keys, facts, notes, forgets };
 }
 
 // ---- learning path: the units of a student's course, in order (table student_path, written by the teacher) ----
@@ -2204,6 +2230,6 @@ if (typeof module !== 'undefined' && module.exports) {
         practicePickTargets, practiceBuildPlanBlock, practiceSkillInfo, practiceSkillsAdd, practiceMergeSkills, practiceMissionInfo, practiceSessionPlan, practiceStripHits, practiceProgressNormalize, PRACTICE_HITS_RULE, practiceBuildReportPrompt, practiceNormalizeReport,
         practiceParseReport, practiceVerdictHistory, practiceTranscriptForPrompt, PRACTICE_BASE_RULES,
         practiceStyleNormalize, practiceStyleBlock, PRACTICE_STYLES,
-        practiceFactClean, practiceFactKey, practiceFactsNormalize, practiceFactsLive, practiceFactsAdd, practiceFactsRemove, practiceMergeFacts, practiceFactsBlock, practiceQuestionsFrom, practiceAskedList, practiceAskedBlock, PRACTICE_FACTS_RULE, practiceNotesAdd, practiceNotesBlock
+        practiceFactClean, practiceFactKey, practiceFactsNormalize, practiceFactsLive, practiceFactsAdd, practiceFactsRemove, practiceMergeFacts, practiceFactsBlock, practiceFactsForget, practiceFactIsStale, practiceQuestionsFrom, practiceAskedList, practiceAskedBlock, PRACTICE_FACTS_RULE, practiceNotesAdd, practiceNotesBlock
     };
 }

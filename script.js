@@ -3723,6 +3723,12 @@ function aiRememberFacts(texts) {
     aiProgressSave({ ...prog, facts: r.list });
     aiSyncSoon();
 }
+function aiForgetFacts(words) {
+    if (!practiceActive()) return;
+    let prog = aiProgressLoad(), changed = false;
+    words.forEach(w => { const r = practiceFactsForget(prog.facts, w, Date.now()); if (r.removed.length) { prog = { ...prog, facts: r.list }; changed = true; } });
+    if (changed) { aiProgressSave(prog); aiSyncSoon(); }
+}
 function aiOpenMemory() {
     aiClosePopovers();
     const sheet = aiSheetShell('What your tutor remembers', false);
@@ -4327,6 +4333,7 @@ async function submitAiMessage(message, opts) {
         failed = response.startsWith('⚠️');
         // The hidden {{ok:key}} marks stay in the model's own history (so it keeps using them) but never reach the screen, the voice or the saved chat.
         const marked = failed ? { text: response, keys: [], facts: [], notes: [] } : practiceStripHits(response);
+        if (marked.forgets && marked.forgets.length) aiForgetFacts(marked.forgets);   // the student said a saved fact is wrong / out of date
         if (marked.facts && marked.facts.length) aiRememberFacts(marked.facts);
         if (marked.notes && marked.notes.length && practiceSession) practiceSession.notes = practiceNotesAdd(practiceSession.notes, marked.notes);   // short-term: this conversation only
         aiConversationHistory.push({ role: 'assistant', content: response });

@@ -383,6 +383,15 @@ practice, 3 = real pronunciation scoring (needs a scoring service), 4 = onboardi
 - Adding a string: put the exact English text and its Spanish in `ES`; for text with numbers add a `PATTERNS` entry. Split text (`Use <b>X</b> correctly`) is translated per text node, so each fragment needs its own entry that reads well in order.
 - The drawer copies its labels from the tab buttons when built, so `set()` calls `navRender()` before translating and after restoring.
 
+### Stale facts and corrections (added 2026-12-15, Mélina "stuck on Ali and Isa")
+Facts used to live forever with no date and no way to be corrected: a visit saved as "Ali and Isa are staying until Sunday" was re-read as "until tomorrow" every
+time the next Sunday came round, and the tutor opened 4 sessions with it even after she corrected it (11-29) and asked it to stop (12-13). Now: (1) the prompt shows
+each fact with the day it was saved plus today's date; (2) `practiceFactIsStale` hides facts that sound temporary (until/tomorrow/visiting/staying/weekday names/this week...)
+after 7 days (they stay in the student's "What your tutor remembers" list); rules like "never ask about X" never expire; (3) hidden tag `{{forget: key words}}`
+(`practiceStripHits().forgets` -> `aiForgetFacts` -> `practiceFactsForget`) removes live facts sharing those words when the student says one is wrong or out of date
+(never removes a "never/does not want" rule); (4) rule (5)/(6) in `PRACTICE_FACTS_RULE`: never present a dated visit/plan as current or open a session with it, and
+never open two sessions in a row with the same topic/person.
+
 ### Tutor memory: facts, short-term notes, "already asked" (added 2026-11-13)
 Problem reported by students (Amanda): the tutor re-asks things she already told it, across days and inside long sessions. Causes: only the last 20 messages went to the model, and the only cross-session memory was a 150-char summary of each of the last 3 sessions.
 - **Lasting facts:** the tutor appends a hidden `{{fact: ...}}` (English, 3rd person, <=90 chars, max 2/reply) when the student states a stable personal fact not already known (rule `PRACTICE_FACTS_RULE`). `practiceStripHits` removes it (never shown/spoken/saved in the chat) and returns `facts`; `aiRememberFacts` stores them in the student's synced progress `progress.facts: [{t, at, x?}]` (x = removed; tombstones keep a removal from coming back from another device; max 40 live; newest `at` wins in `practiceMergeFacts`). Every prompt gets `LO QUE YA SABES DE <NAME>` (budget 900 chars, newest first). The student sees and removes them in the chat gear menu -> "What your tutor remembers" (`aiOpenMemory`).
