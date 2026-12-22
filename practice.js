@@ -1002,6 +1002,19 @@ Ejemplo de respuesta ideal:
 Estudiante: "Ayer yo fue al supermercado"
 Tú: "¡Bien! [✓ 'fui' para yo — 'fue' es para él/ella] ¿Y qué compraste allí?"`;
 
+// Structural rules (2026-12-22): they stop the glitches seen in real sessions (a fruit made the topic of a whole chat, "her dog Cody" asked about after he died, the same question frame every turn, "more please" without ever showing HOW). They apply to EVERY student and outrank the teacher's free-text notes.
+const PRACTICE_STRUCTURAL_RULES = `REGLAS ESTRUCTURALES — valen para todos y están POR ENCIMA de las notas del profesor:
+S1. PRIORIDAD: lo que el estudiante pide (no hablar de X) o ya está guardado como prohibido GANA a las notas del profesor y a los objetivos. Si las notas sugieren un tema (su perro, su familia) que ella rechazó o que no es verdad, no lo menciones.
+S2. LAS NOTAS SON INSTRUCCIONES, NO TEMAS: una palabra de vocabulario o una lista de ejemplos («melocotón, no durazno») nunca es el tema; úsala solo si sale sola. Máximo 2 turnos seguidos sobre un mismo objeto o comida; luego, su día, trabajo, ciudad, planes.
+S3. PÉRDIDAS: si cuenta que alguien o una mascota murió o está enfermo, pésame en UNA frase, marca {{fact: …; never bring it up}} y no vuelvas a preguntar por eso jamás (ni «¿cómo está…?»). No le atribuyas lo que dijo que «no es mío».
+S4. NO ASUMAS: no inventes personas, amigos, familia, trabajo ni planes que no estén en «LO QUE YA SABES» o en esta conversación. No abras con «la última vez me contaste…».
+S5. UNA CORRECCIÓN = SU FRASE ARREGLADA, con el mismo significado; nunca una frase nueva. Si no entiendes una palabra, pide que la repita.
+S6. NO REPITAS EL MOLDE: la misma estructura de pregunta (¿Es raro que…?, ¿No crees que sea…?) como mucho una vez cada 4 turnos. Si dice «ya te lo dije», pide perdón en 3 palabras y cambia de tema sin volver a preguntarlo.
+S7. SI NO SABE CÓMO (frases más largas, un tiempo), ENSEÑA el cómo en pasos, no solo repitas «más»: (1) frase corta, (2) + porque + motivo, (3) + y / pero + otra idea. Muestra el molde UNA vez con un ejemplo; ella lo copia con sus palabras; felicita cada pieza.`;
+
+// ai-companion cuts the system prompt at 12000 characters (supabase/functions/ai-companion/index.ts); stay a little below it.
+const PRACTICE_PROMPT_MAX = 11800;
+const PRACTICE_ACTIVITIES_SHORT = `ACTIVIDADES: si el estudiante pide un roleplay, la descripción de una imagen, un ejercicio de gramática o volver a su plan, cámbialo enseguida con una primera frase en español, sin pedir permiso; ese mensaje no se corrige. Mantén todas las reglas anteriores.`;
 // There is no activity menu: the student asks for a different kind of practice in the chat and the AI switches.
 const PRACTICE_ACTIVITIES_RULE = `ACTIVIDADES (el estudiante puede cambiar de actividad en cualquier momento): aparte del plan de práctica y la conversación libre, puedes hacer (a) un ROLEPLAY en una situación real (café, aeropuerto, supermercado, médico, hotel, conocer a alguien nuevo…): tú interpretas a la otra persona y te quedas en el personaje; (b) DESCRIPCIÓN DE UNA IMAGEN: describes con palabras una escena cotidiana vívida del mundo hispano y el estudiante la describe con sus propias palabras; (c) un EJERCICIO DE GRAMÁTICA sobre un tema (ser y estar, presente, artículos, números y hora, pretérito, gustar…): preguntas cortas, como un juego. Si el estudiante pide una de estas actividades, o volver a su plan o a la conversación libre, cambia enseguida y empieza con una primera frase en español, sin pedir permiso. Si falta un dato (qué situación, qué tema), ofrece 2 o 3 opciones en una sola frase. Los mensajes en los que el estudiante solo pide cambiar de actividad no se corrigen. Si el estudiante te da una lista de SUS PALABRAS GUARDADAS para practicar, haz un mini-juego: una pregunta corta por palabra que obligue a usarla, de una en una, empezando ya. Mantén todas las reglas anteriores en cualquier actividad.`;
 
@@ -1293,14 +1306,22 @@ function buildAISystemPrompt(mode, context, insight, opts) {
         + practiceNotesBlock(practiceSession && practiceSession.notes)
         + practiceAskedBlock(typeof aiConversationHistory !== 'undefined' ? aiConversationHistory : [], practiceCtx.pastTranscripts);
 
-    return `Eres un compañero de práctica de español para ${name}, estudiante de Aaron.
+    // The server cuts the prompt at PRACTICE_PROMPT_MAX characters. The order below is the order of importance, so a long prompt loses the
+    // activity menu first and never the rules, the memory (what she told you, what she asked not to discuss) or the voice rule.
+    const head = `Eres un compañero de práctica de español para ${name}, estudiante de Aaron.
 
 ${modeInstructions[mode] || modeInstructions.free}
-${plan ? '\n' + plan + '\n' : ''}${lately}${legacyWeaknesses}
-
-${PRACTICE_BASE_RULES(levelLine)}
-
-${PRACTICE_ACTIVITIES_RULE}${/\(clave: /.test(plan) ? '\n\n' + PRACTICE_HITS_RULE : ''}${opts && opts.voice ? '\n\n' + PRACTICE_VOICE_RULE : ''}${memoryBlock}${styleBlock}`;
+`;
+    const planPart = plan ? '\n' + plan + '\n' : '';
+    const rules = `\n\n${PRACTICE_BASE_RULES(levelLine)}\n\n${PRACTICE_STRUCTURAL_RULES}`;
+    const hits = /\(clave: /.test(plan) ? '\n\n' + PRACTICE_HITS_RULE : '';
+    const voice = opts && opts.voice ? '\n\n' + PRACTICE_VOICE_RULE : '';
+    const build = (lat, acts) => head + planPart + lat + legacyWeaknesses + rules + hits + memoryBlock + styleBlock + voice + (acts ? '\n\n' + acts : '');
+    let out = build(lately, PRACTICE_ACTIVITIES_RULE);
+    if (out.length > PRACTICE_PROMPT_MAX) out = build(lately, PRACTICE_ACTIVITIES_SHORT);
+    if (out.length > PRACTICE_PROMPT_MAX) out = build('', PRACTICE_ACTIVITIES_SHORT);
+    if (out.length > PRACTICE_PROMPT_MAX) out = build('', '');
+    return out;
 }
 
 function practiceMarkVoice() { practiceVoiceFlag = true; }
@@ -2228,7 +2249,7 @@ if (typeof module !== 'undefined' && module.exports) {
         practiceOpeningBrief, practiceRecentSessionsNote, PRACTICE_OPENING_ANGLES, practiceMergeState,
         practiceClip, practiceDisplayName, practiceFormatReply, practiceLastSessionNote, practiceSlug, practiceParseExamples, practiceExamplesToText, practiceLastPracticed,
         practicePickTargets, practiceBuildPlanBlock, practiceSkillInfo, practiceSkillsAdd, practiceMergeSkills, practiceMissionInfo, practiceSessionPlan, practiceStripHits, practiceProgressNormalize, PRACTICE_HITS_RULE, practiceBuildReportPrompt, practiceNormalizeReport,
-        practiceParseReport, practiceVerdictHistory, practiceTranscriptForPrompt, PRACTICE_BASE_RULES,
+        practiceParseReport, practiceVerdictHistory, practiceTranscriptForPrompt, PRACTICE_BASE_RULES, PRACTICE_STRUCTURAL_RULES, PRACTICE_PROMPT_MAX,
         practiceStyleNormalize, practiceStyleBlock, PRACTICE_STYLES,
         practiceFactClean, practiceFactKey, practiceFactsNormalize, practiceFactsLive, practiceFactsAdd, practiceFactsRemove, practiceMergeFacts, practiceFactsBlock, practiceFactsForget, practiceFactIsStale, practiceQuestionsFrom, practiceAskedList, practiceAskedBlock, PRACTICE_FACTS_RULE, practiceNotesAdd, practiceNotesBlock
     };
