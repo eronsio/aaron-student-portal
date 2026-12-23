@@ -118,6 +118,32 @@ const CHAT_RULES: RateRule[] = [
 ];
 const REPORT_RULES: RateRule[] = [{ name: "report-hour", limit: 10, windowMs: 3600_000 }];
 
+// Anthropic refuses every call when the account is out of credits or at a spend limit. Trying the second model is pointless then,
+// so recognise those refusals, pause calls to Anthropic for a few minutes (per server instance), and flag it for Aaron once.
+// Credit balance too low = 400 "credit balance is too low"; own spend limit = 400 "You have reached your specified ... usage limits";
+// tier cap = 429 with details.error_code "enforced_spend_limit_reached"; payment problem = 402 billing_error.
+let creditsPausedUntil = 0;
+const CREDITS_PAUSE_MS = 5 * 60_000;
+function isCreditsRefusal(status: number, data: any): boolean {
+  const msg = String(data?.error?.message || "");
+  const type = String(data?.error?.type || "");
+  return status === 402 || type === "billing_error" ||
+    data?.error?.details?.error_code === "enforced_spend_limit_reached" ||
+    /credit balance is too low|reached your (specified|api) .*usage limit|usage limits/i.test(msg);
+}
+
+async function rpc(jwt: string, fn: string, args: Record<string, unknown>): Promise<void> {
+  try {
+    await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}`, apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify(args),
+    });
+  } catch (err) {
+    console.error("rpc", fn, "error", err);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(req) });
   if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
@@ -174,6 +200,10 @@ Deno.serve(async (req: Request) => {
   while (safeMessages.length > 0 && safeMessages[0].role !== "user") safeMessages.shift();
   if (safeMessages.length === 0) return json(req, { error: "No valid messages" }, 400);
 
+  if (Date.now() < creditsPausedUntil) {
+    return json(req, { error: "service_paused", code: "service_paused" }, 503);
+  }
+
   try {
     let lastError = "Anthropic API error";
     const callAnthropic = (payload: Record<string, unknown>) =>
@@ -222,6 +252,11 @@ Deno.serve(async (req: Request) => {
         continue;
       }
       console.error("Anthropic error for user", user.id, "model", model, data);
+      if (isCreditsRefusal(anthropicRes.status, data)) {
+        creditsPausedUntil = Date.now() + CREDITS_PAUSE_MS;
+        await rpc(jwt, "report_service_alert", { p_kind: "ai_credits", p_detail: `Anthropic ${anthropicRes.status}: ${String(data?.error?.message || "").slice(0, 150)}` });
+        return json(req, { error: "service_paused", code: "service_paused" }, 503);
+      }
       lastError = data?.error?.message || lastError;
     }
     return json(req, { error: lastError }, 502);

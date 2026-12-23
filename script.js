@@ -2904,7 +2904,10 @@ async function speakViaServer(clean, english, seq, voiceKey) {
             });
             if (!r.ok || !/audio/i.test(r.headers.get('Content-Type') || '')) {
                 // 503/404 = not set up, 401 = not signed in as a student: don't retry for a long while. Anything else: a short pause.
-                ttsServerUntil = Date.now() + ((r.status === 503 || r.status === 404 || r.status === 401) ? 30 * 60000 : r.status === 429 ? 30000 : 2 * 60000);
+                let limitHit = false;
+                if (r.status === 429) { try { limitHit = (await r.clone().json()).error === 'voice_limit'; } catch (e) { /* plain rate limit */ } }
+                // limitHit = this student passed the monthly safety limit: stop asking the server for hours (the browser voice is used meanwhile).
+                ttsServerUntil = Date.now() + (limitHit ? 6 * 3600000 : (r.status === 503 || r.status === 404 || r.status === 401) ? 30 * 60000 : r.status === 429 ? 30000 : 2 * 60000);
                 return false;
             }
             url = URL.createObjectURL(await r.blob());
@@ -3035,6 +3038,8 @@ async function callAnthropicAPI(messages, systemPrompt) {
             try { return await callAnthropicAPI(messages, systemPrompt); } finally { aiAuthRetried = false; }
         }
         const data = await r.json();
+        // The AI account is out of credits / at a spend limit (Aaron is told separately): a calm message instead of the provider's billing text.
+        if (data && data.code === 'service_paused') return '⚠️ Tu tutor está descansando un momento. Inténtalo otra vez en unos minutos. (Your tutor is taking a short break. Please try again in a few minutes.)';
         if (!r.ok || data.error) return `⚠️ Error: ${data.error || 'No se pudo conectar con el compañero de práctica.'}`;
         return data.text || '...';
     } catch(e) {

@@ -81,6 +81,25 @@ const SPEAK_RULES: RateRule[] = [
   { name: "speak-day", limit: 150, windowMs: 24 * 3600_000 },
 ];
 
+// Calls a database function with the student's own login (the functions check auth.uid() themselves). Returns null on any failure.
+async function rpc(jwt: string, fn: string, args: Record<string, unknown>): Promise<any | null> {
+  try {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}`, apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify(args),
+    });
+    if (!r.ok) {
+      console.error("rpc", fn, "failed", r.status, (await r.text().catch(() => "")).slice(0, 200));
+      return null;
+    }
+    return await r.json().catch(() => null);
+  } catch (err) {
+    console.error("rpc", fn, "error", err);
+    return null;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(req) });
   if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
@@ -112,6 +131,13 @@ Deno.serve(async (req: Request) => {
     return json(req, { error: "Vas muy rápido. Espera un momento e inténtalo otra vez." }, 429);
   }
 
+  // Monthly budget (supabase/voice_budget.sql): counts the characters, raises Aaron's 80 % / 95 % warnings, and refuses only
+  // a student who has passed the safety limit. If the counting itself fails (SQL not applied yet, database hiccup) voice keeps working.
+  const budget = await rpc(jwt, "voice_take", { p_chars: text.length });
+  if (budget && budget.allowed === false) {
+    return json(req, { error: "voice_limit", used: budget.used, limit: budget.limit }, 429);
+  }
+
   try {
     const payload: Record<string, unknown> = {
       text,
@@ -132,6 +158,10 @@ Deno.serve(async (req: Request) => {
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error("ElevenLabs error for user", user.id, res.status, detail.slice(0, 500));
+      // Out of credits (ElevenLabs answers 401 / 402 / 429 with a "quota" or "credits" message): tell Aaron once, don't keep hammering.
+      if (/quota|credit|character limit|exceeded/i.test(detail) && res.status !== 400) {
+        await rpc(jwt, "report_service_alert", { p_kind: "voice_quota", p_detail: `ElevenLabs ${res.status}: ${detail.slice(0, 120)}` });
+      }
       return json(req, { error: "voice_unavailable", status: res.status }, 502);
     }
     return new Response(res.body, {
